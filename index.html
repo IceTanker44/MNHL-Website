@@ -788,6 +788,72 @@ async function saveProfile(id) {
   const m = document.getElementById('adm-msg-' + id); if (m) m.textContent = r.error ? r.error.message : 'Saved';
 }
 
+// ---------- Per-game stats (dropdown on each game card) ----------
+// The name of the sheet tab that has the "Game 1 / Team / Player / Goals..." layout.
+// Put your exact tab name first (or 'gid:123', the number after #gid= in the tab's address).
+const GAME_STATS_TAB = ['Game Stats', 'Game Stat Tracker', 'Game Tracker', 'Player Game Stats', 'Stats Per Game'];
+
+// Columns C onward, in the same order as the sheet. Used by position, because Google
+// can blank the header words above number columns.
+const GAME_STAT_COLS = ['Goals', 'Assists', 'Shots', 'Points', 'Hits', 'FOW', 'BS', 'GA', 'TK', 'Pens'];
+
+let gameStats = {};
+const openStats = new Set();   // keeps dropdowns open when the page refreshes itself
+
+// "Pre-Season 1" + "Game 3" -> "preseason1|game3"
+const statKey = (season, game) => `${season}|${game}`.toLowerCase().replace(/[^a-z0-9|]/g, '');
+
+function parseGameStats(rows) {
+  const out = {};
+  let season = '', game = '', ready = false;
+  for (const r of rows) {
+    const a = r[0] || '', b = r[1] || '';
+    if (/^(pre-?\s*season|season)\s*\d+/i.test(a)) { season = a.match(/^(pre-?\s*season|season)\s*\d+/i)[0]; game = ''; ready = false; continue; }
+    if (/^game\s*\d+/i.test(a)) { game = a.match(/^game\s*\d+/i)[0]; ready = false; continue; }
+    if (/^team$/i.test(a) && /^player$/i.test(b)) { ready = true; continue; }
+    if (!season || !game || !ready || !a || !b) continue;
+    const key = statKey(season, game);
+    (out[key] = out[key] || []).push({ team: a, player: b, stats: GAME_STAT_COLS.map((_, i) => r[i + 2] || '') });
+  }
+  return out;
+}
+
+async function loadGameStats() {
+  const merge = rows => Object.assign(found, parseGameStats(rows || []));
+  const found = {};
+  Object.values(data).forEach(merge);            // tabs the site already loaded
+  for (const tab of GAME_STATS_TAB) {            // plus a separate stats tab, if there is one
+    try { merge(await fetchTab(tab)); } catch (e) { /* try the next name */ }
+  }
+  gameStats = found;
+}
+
+function statsTable(list, key) {
+  return `<details class="mt-3 border-t border-slate-800 pt-2" data-stats="${esc(key)}" ${openStats.has(key) ? 'open' : ''}>
+    <summary class="cursor-pointer text-xs font-bold text-sky-400">Game stats</summary>
+    <div class="overflow-x-auto mt-2"><table class="w-full text-xs text-center whitespace-nowrap">
+      <thead><tr class="text-slate-400 uppercase"><th class="p-1 text-left">Player</th>${GAME_STAT_COLS.map(c => `<th class="p-1">${c}</th>`).join('')}</tr></thead>
+      <tbody class="divide-y divide-slate-800/60">${list.map(p => `<tr>
+        <td class="p-1 text-left"><span data-player="${esc(p.player)}" class="font-bold cursor-pointer hover:text-sky-400">${esc(p.player)}</span><br><span class="text-slate-500">${esc(p.team)}</span></td>
+        ${p.stats.map(v => `<td class="p-1">${v === '' ? '–' : esc(v)}</td>`).join('')}</tr>`).join('')}</tbody>
+    </table></div></details>`;
+}
+
+function addGameStats() {
+  if (!TABS[current] || TABS[current].type !== 'schedule') return;
+  document.querySelectorAll('#view .card').forEach(card => {
+    const title = card.querySelector('span.uppercase');
+    const game = title && title.textContent.trim().match(/^game\s*\d+/i);
+    if (!game || card.querySelector('[data-stats]')) return;
+    const key = statKey(current, game[0]);
+    const list = gameStats[key];
+    if (!list) return;
+    card.insertAdjacentHTML('beforeend', statsTable(list, key));
+    const box = card.querySelector('[data-stats]');
+    box.addEventListener('toggle', () => box.open ? openStats.add(key) : openStats.delete(key));
+  });
+}
+
 // ---------- Generic table (stats, drafts, anything else) ----------
 function renderGeneric(rows, searchable) {
   if (!rows.length) return '<p class="text-slate-400">This tab is empty.</p>';
@@ -848,6 +914,7 @@ function render() {
   else body = renderGeneric(rows, stats);
   view.innerHTML = `<h2 class="font-display text-3xl font-bold">${esc(current.toUpperCase())}</h2>` +
     (stats ? `<input id="q" oninput="render()" placeholder="Search player…" class="bg-slate-900 border border-slate-700 rounded-xl px-4 py-2 text-sm">` : '') + body;
+  if (type === 'schedule') addGameStats();
   const qEl = document.getElementById('q');
   if (qEl && prevQ) { qEl.value = prevQ; qEl.focus(); }
 }
@@ -887,6 +954,7 @@ async function load() {
     delete data[label];
     if (!c.optional) failed.push(label + ' (tab not found, check its exact name)');
   }));
+  await loadGameStats();
   document.getElementById('loader').classList.add('hidden');
   err.classList.toggle('hidden', !failed.length);
   if (failed.length) err.textContent = 'Could not load: ' + failed.join('; ');
